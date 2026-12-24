@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>UNO R4 WiFi Control Panel</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 20px; background: #0f172a; color: #f8fafc; display: flex; justify-content: center; }
+    .container { width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 16px; }
+    .card { background: #1e293b; border-radius: 16px; padding: 18px; box-shadow: 0 8px 24px rgba(0,0,0,0.3); }
+    .header { display: flex; justify-content: space-between; align-items: center; }
+    h1 { font-size: 1.2rem; margin: 0; }
+    h2 { font-size: 0.85rem; margin: 0 0 12px 0; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; display: flex; justify-content: space-between; }
+    .badge { font-size: 0.8rem; padding: 4px 10px; border-radius: 999px; background: #334155; color: #94a3b8; font-weight: 600; }
+    .badge.online { background: rgba(16, 185, 129, 0.2); color: #34d399; }
+    .badge.offline { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+    .sensor-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .sensor-box { background: #0f172a; padding: 14px; border-radius: 12px; text-align: center; }
+    .sensor-label { font-size: 0.8rem; color: #94a3b8; }
+    .sensor-val { font-size: 1.7rem; font-weight: 700; margin: 6px 0; color: #38bdf8; }
+    .emoji-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    button { background: #334155; color: #f8fafc; border: none; border-radius: 12px; padding: 14px 8px; font-size: 0.95rem; font-weight: 600; cursor: pointer; }
+    button:hover { background: #0284c7; }
+    button.active { outline: 2px solid #10b981; background: #064e3b; }
+    input { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 0.95rem; margin-bottom: 10px; }
+    .btn-primary { width: 100%; background: #10b981; color: #06281e; font-weight: 700; padding: 12px; }
+    .btn-primary:hover { background: #059669; color: #fff; }
+    .btn-secondary { margin-top: 12px; width: 100%; background: #1e3a5f; color: #7dd3fc; padding: 10px; font-size: 0.85rem; }
+    .log { font-size: 0.85rem; color: #94a3b8; text-align: center; word-break: break-word; }
+    details summary { cursor: pointer; color: #94a3b8; font-size: 0.9rem; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card header">
+      <h1>UNO R4 Control Panel</h1>
+      <span id="connBadge" class="badge">Not Connected</span>
+    </div>
+    <div class="card">
+      <details id="configPanel" open>
+        <summary>Blynk API Connection Settings</summary>
+        <div style="margin-top: 12px;">
+          <label style="font-size:0.8rem;color:#94a3b8;">BLYNK_AUTH_TOKEN</label>
+          <input type="text" id="tokenInput" placeholder="Paste your 32-character Auth Token..." />
+          <button class="btn-primary" id="connectBtn">Auto-Detect Server &amp; Connect</button>
+        </div>
+      </details>
+    </div>
+    <div class="card">
+      <h2>
+        <span>Room Climate (DHT22)</span>
+        <span id="lastUpdated" style="font-size:0.75rem;text-transform:none;">Waiting...</span>
+      </h2>
+      <div class="sensor-grid">
+        <div class="sensor-box">
+          <div class="sensor-label">Temperature (V2)</div>
+          <div class="sensor-val"><span id="valTemp">--</span> &deg;C</div>
+        </div>
+        <div class="sensor-box">
+          <div class="sensor-label">Humidity (V3)</div>
+          <div class="sensor-val"><span id="valHum">--</span> %</div>
+        </div>
+      </div>
+      <button class="btn-secondary" id="climateLcdBtn">Display Climate on 16x2 LCD</button>
+    </div>
+    <div class="card">
+      <h2>LED Matrix Emoji (V0)</h2>
+      <div class="emoji-grid" id="emojiGrid">
+        <button data-emoji="0">&#128515;<br>Happy</button>
+        <button data-emoji="1">&#128578;<br>Smile</button>
+        <button data-emoji="2">&#128577;<br>Sad</button>
+        <button data-emoji="3">&#10084;&#65039;<br>Heart</button>
+        <button data-emoji="4">&#128077;<br>Like</button>
+        <button data-emoji="5">&#127925;<br>Music</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>16x2 LCD Banner (V1)</h2>
+      <input type="text" id="bannerInput" placeholder="Type message (max 40 chars)..." maxlength="40" />
+      <button class="btn-primary" id="sendBannerBtn">Update LCD Banner</button>
+    </div>
+    <div class="log" id="statusLog">Paste your Blynk Auth Token above and click Connect.</div>
+  </div>
+  <script>
+    var pollTimer = null;
+    var latestTemp = null;
+    var latestHum = null;
+    var servers = ["sgp1.blynk.cloud", "blynk.cloud", "ny3.blynk.cloud", "fra1.blynk.cloud", "lon1.blynk.cloud"];
+    function setLog(msg, isError) {
+      var el = document.getElementById("statusLog");
+      el.textContent = msg;
+      el.style.color = isError ? "#f87171" : "#94a3b8";
+    }
+    async function autoConnect() {
+      var token = document.getElementById("tokenInput").value.trim();
+      if (!token) { setLog("Please paste your BLYNK_AUTH_TOKEN first.", true); return; }
+      setLog("Searching for your Blynk server region...");
+      for (var i = 0; i < servers.length; i++) {
+        var srv = servers[i];
+        try {
+          var res = await fetch("https://" + srv + "/external/api/isHardwareConnected?token=" + encodeURIComponent(token));
+          if (res.ok) {
+            localStorage.setItem("blynk_server", srv);
+            localStorage.setItem("blynk_token", token);
+            document.getElementById("configPanel").open = false;
+            setLog("Connected via " + srv);
+            startPolling();
+            return;
+          }
+        } catch (e) { setLog("Blocked on " + srv + ": " + e.message, true); }
+      }
+      setLog("Could not verify token on any Blynk server. Check for typos in your token.", true);
+    }
+    async function writePin(pin, value) {
+      var server = localStorage.getItem("blynk_server");
+      var token = localStorage.getItem("blynk_token");
+      if (!server || !token) { setLog("Click Auto-Detect Server & Connect first.", true); return; }
+      setLog("Sending " + pin + " = " + value + "...");
+      try {
+        var url = "https://" + server + "/external/api/update?token=" + encodeURIComponent(token) + "&" + pin + "=" + encodeURIComponent(value);
+        var res = await fetch(url);
+        if (res.ok) { setLog("Sent " + pin + " = " + value); }
+        else { setLog("Error " + res.status + ": " + (await res.text()), true); }
+      } catch (err) { setLog("Fetch error: " + err.message, true); }
+    }
+    async function pollDevice() {
+      var server = localStorage.getItem("blynk_server");
+      var token = localStorage.getItem("blynk_token");
+      if (!server || !token) return;
+      var badge = document.getElementById("connBadge");
+      try {
+        var statusRes = await fetch("https://" + server + "/external/api/isHardwareConnected?token=" + encodeURIComponent(token));
+        if (statusRes.ok) {
+          var isOnline = (await statusRes.text()).trim() === "true";
+          badge.textContent = isOnline ? "Board Online" : "Board Offline";
+          badge.className = "badge " + (isOnline ? "online" : "offline");
+        } else {
+          badge.textContent = "Auth Error";
+          badge.className = "badge offline";
+          return;
+        }
+        var resV2 = await fetch("https://" + server + "/external/api/get?token=" + encodeURIComponent(token) + "&V2");
+        var resV3 = await fetch("https://" + server + "/external/api/get?token=" + encodeURIComponent(token) + "&V3");
+        if (resV2.ok && resV3.ok) {
+          var tVal = parseFloat(await resV2.text());
+          var hVal = parseFloat(await resV3.text());
+          if (!isNaN(tVal) && !isNaN(hVal)) {
+            latestTemp = tVal;
+            latestHum = hVal;
+            document.getElementById("valTemp").textContent = tVal.toFixed(1);
+            document.getElementById("valHum").textContent = hVal.toFixed(1);
+            document.getElementById("lastUpdated").textContent = new Date().toLocaleTimeString();
+          }
+        } else { document.getElementById("lastUpdated").textContent = "Create V2 & V3 pins"; }
+      } catch (err) {
+        badge.textContent = "Network Error";
+        badge.className = "badge offline";
+        setLog("Poll error: " + err.message, true);
+      }
+    }
+    function startPolling() {
+      if (pollTimer) clearInterval(pollTimer);
+      pollDevice();
+      pollTimer = setInterval(pollDevice, 3000);
+    }
+    document.getElementById("connectBtn").addEventListener("click", autoConnect);
+    document.getElementById("sendBannerBtn").addEventListener("click", function() {
+      var txt = document.getElementById("bannerInput").value.trim();
+      if (!txt) { setLog("Enter text first.", true); return; }
+      writePin("V1", txt);
+    });
+    document.getElementById("climateLcdBtn").addEventListener("click", function() {
+      if (latestTemp === null || latestHum === null) { setLog("No DHT22 sensor data yet.", true); return; }
+      var line = "T:" + latestTemp.toFixed(1) + "C H:" + latestHum.toFixed(0) + "%";
+      document.getElementById("bannerInput").value = line;
+      writePin("V1", line);
+    });
+    document.getElementById("emojiGrid").addEventListener("click", function(e) {
+      var btn = e.target.closest("button");
+      if (!btn) return;
+      document.querySelectorAll("#emojiGrid button").forEach(function(b) { b.classList.remove("active"); });
+      btn.classList.add("active");
+      writePin("V0", btn.getAttribute("data-emoji"));
+    });
+    var savedToken = localStorage.getItem("blynk_token");
+    if (savedToken) {
+      document.getElementById("tokenInput").value = savedToken;
+      autoConnect();
+    }
+  </script>
+</body>
+</html>
